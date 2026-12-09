@@ -1,0 +1,12 @@
+{
+    "dependencies": [  ],
+    "dev-dependencies": [ "testworks" ],
+    "description": "YOUR DESCRIPTION HERE",
+    "name": "drmg",
+    "version": "0.1.0",
+    "url": "https://github.com/root/drmg",
+    "keywords": [ ],
+    "contact": "https://github.com/root/drmg/issues",
+    "license": "",
+    "license-url": ""
+}
