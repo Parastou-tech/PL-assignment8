@@ -130,6 +130,65 @@ define function lookup(id :: <symbol>, env :: <Env>) => (val :: <Value>)
     end block
 end function lookup;
 
+// interp : ExprC Env -> Value
+// generic defines format that every interp method must follow
+define generic interp (e :: <ExprC>, current-env :: <Env>) => (v :: <Value>);
+
+// {NumC n} -> {NumV n}
+define method interp (e :: <NumC>, current-env :: <Env>) => (v :: <Value>)
+    make(<NumV>, n: e.n)
+end method interp;
+
+// {StrC s} -> {StrV s}
+define method interp (e :: <StrC>, current-env :: <Env>) => (v :: <Value>)
+    make(<StrV>, s: e.s)
+end method interp;
+
+// {IdC s} -> look the name up in the environment
+define method interp (e :: <IdC>, current-env :: <Env>) => (v :: <Value>)
+    lookup(e.s, current-env)
+end method interp;
+
+// {LamC params body} -> closure that saves the current environment
+define method interp (e :: <LamC>, current-env :: <Env>) => (v :: <Value>)
+    make(<CloV>, params: e.params, body: e.body, env: current-env)
+end method interp;
+
+// {IfC test then else} -> test must produce a <BoolV>
+define method interp (e :: <IfC>, current-env :: <Env>) => (v :: <Value>)
+    let test-value = interp(e.test, current-env);
+    if (~instance?(test-value, <BoolV>))
+        error("DRMG: if test did not produce a boolean")
+    elseif (test-value.b)
+        interp(e.if-then, current-env)
+    else
+        interp(e.if-else, current-env)
+    end if
+end method interp;
+
+// {AppC fun args} -> evaluate fun and args, then:
+//   <CloV>  -> interp body in bind-params(params, arg-values, closure's saved env)
+//   <PrimV> -> apply-prim(name, arg-values)
+//   else    -> error "DRMG: attempted to apply a non-function"
+define method interp (e :: <AppC>, current-env :: <Env>) => (v :: <Value>)
+    let fun-value = interp(e.fun, current-env);
+    let arg-values = map(method (arg) interp(arg, current-env) end, e.args);
+    apply-value(fun-value, arg-values)
+end method interp;
+
+// apply-value: apply a function value to already-evaluated args
+define method apply-value (f :: <CloV>, arg-values :: <list>) => (v :: <Value>)
+    interp(f.body, bind-params(f.params, arg-values, f.env))
+end method apply-value;
+
+define method apply-value (f :: <PrimV>, arg-values :: <list>) => (v :: <Value>)
+    apply-prim(f.name, arg-values)
+end method apply-value;
+
+define method apply-value (f :: <Value>, arg-values :: <list>) => (v :: <Value>)
+    error("DRMG: attempted to apply a non-function")
+end method apply-value;
+
 define function expect-two-values (who :: <symbol>, args :: <list>)
  => (left :: <Value>, right :: <Value>)
     if (size(args) ~= 2)
@@ -174,25 +233,25 @@ define function divide-numbers (left :: <real>, right :: <real>)
 end function;
 
 // apply-prim
-define function apply-prim (s :: <symbol>, args :: <list>) => (v :: <Value>)
-    select (s)
+define function apply-prim (prim-name :: <symbol>, args :: <list>) => (v :: <Value>)
+    select (prim-name)
         #"+" =>
-            let (left, right) = expect-two-numbers(s, args);
+            let (left, right) = expect-two-numbers(prim-name, args);
             make(<NumV>, n: left + right);
         #"-" =>
-            let (left, right) = expect-two-numbers(s, args);
+            let (left, right) = expect-two-numbers(prim-name, args);
             make(<NumV>, n: left - right);
         #"*" =>
-            let (left, right) = expect-two-numbers(s, args);
+            let (left, right) = expect-two-numbers(prim-name, args);
             make(<NumV>, n: left * right);
         #"/" =>
-            let (left, right) = expect-two-numbers(s, args);
+            let (left, right) = expect-two-numbers(prim-name, args);
             make(<NumV>, n: divide-numbers(left, right));
         #"<=" =>
-            let (left, right) = expect-two-numbers(s, args);
+            let (left, right) = expect-two-numbers(prim-name, args);
             make(<BoolV>, b: left <= right);
         #"equal?" =>
-            let (left, right) = expect-two-values(s, args);
+            let (left, right) = expect-two-values(prim-name, args);
             let same? =
                 if (instance?(left, <NumV>) & instance?(right, <NumV>))
                     left.n = right.n
@@ -205,7 +264,7 @@ define function apply-prim (s :: <symbol>, args :: <list>) => (v :: <Value>)
                 end if;
             make(<BoolV>, b: same?);
         #"error" =>
-            error("DRMG: user-error: %s", serialize(expect-one-value(s, args)));
+            error("DRMG: user-error: %s", serialize(expect-one-value(prim-name, args)));
         #"strlen" =>
             if (size(args) ~= 1)
                 error("strlen expects exactly one argument, got %=", args);
@@ -239,7 +298,7 @@ define function apply-prim (s :: <symbol>, args :: <list>) => (v :: <Value>)
             make(<StrV>,
                 s: copy-sequence(string-value.s, start: start.n, end: stop.n));
         otherwise =>
-            error("DRMG: unknown primitive: %=", s);
+            error("DRMG: unknown primitive: %=", prim-name);
     end select
 end function;
 
@@ -413,6 +472,37 @@ define test test-general-primitive-errors ()
                    apply-prim(#"error", list(make(<StrV>, s: "stop"))));
     assert-signals(<error>, apply-prim(#"error", #()));
     assert-signals(<error>, apply-prim(#"not-a-primitive", #()));
+end test;
+
+define test test-interp ()
+    // NumC, StrC, IdC
+    assert-equal("7", serialize(interp(make(<NumC>, n: 7), top-env)));
+    assert-equal("\"hi\"", serialize(interp(make(<StrC>, s: "hi"), top-env)));
+    assert-equal("true", serialize(interp(make(<IdC>, s: #"true"), top-env)));
+    // LamC
+    assert-equal("#<procedure>",
+      serialize(interp(make(<LamC>, params: list(#"x"), body: make(<IdC>, s: #"x")), top-env)));
+    // IfC
+    assert-equal("1", serialize(interp(make(<IfC>, test: make(<IdC>, s: #"true"),
+                                            then: make(<NumC>, n: 1), else: make(<NumC>, n: 2)), top-env)));
+    assert-equal("2", serialize(interp(make(<IfC>, test: make(<IdC>, s: #"false"),
+                                            then: make(<NumC>, n: 1), else: make(<NumC>, n: 2)), top-env)));
+    // AppC: primitive, closure, zero-arg closure
+    assert-equal("5", serialize(interp(make(<AppC>, fun: make(<IdC>, s: #"+"),
+                                            args: list(make(<NumC>, n: 2), make(<NumC>, n: 3))), top-env)));
+    assert-equal("10", serialize(interp(make(<AppC>,
+        fun: make(<LamC>, params: list(#"x"),
+                  body: make(<AppC>, fun: make(<IdC>, s: #"+"),
+                             args: list(make(<IdC>, s: #"x"), make(<NumC>, n: 1)))),
+        args: list(make(<NumC>, n: 9))), top-env)));
+    assert-equal("42", serialize(interp(make(<AppC>,
+        fun: make(<LamC>, params: list(), body: make(<NumC>, n: 42)), args: list()), top-env)));
+    // errors
+    assert-signals(<error>, interp(make(<IfC>, test: make(<NumC>, n: 1),
+                                        then: make(<NumC>, n: 2), else: make(<NumC>, n: 3)), top-env));
+    assert-signals(<error>, interp(make(<AppC>, fun: make(<NumC>, n: 1), args: list()), top-env));
+    assert-signals(<error>, interp(make(<AppC>,
+        fun: make(<LamC>, params: list(#"x"), body: make(<IdC>, s: #"x")), args: list()), top-env));
 end test;
 
 run-test-application()
