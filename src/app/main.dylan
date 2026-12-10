@@ -130,10 +130,82 @@ define function lookup(id :: <symbol>, env :: <Env>) => (val :: <Value>)
     end block
 end function lookup;
 
+define function expect-two-values (who :: <symbol>, args :: <list>)
+ => (left :: <Value>, right :: <Value>)
+    if (size(args) ~= 2)
+        error("DRMG: %= expects exactly two arguments", who);
+    end if;
+    values(first(args), second(args))
+end function;
+
+define function expect-one-value (who :: <symbol>, args :: <list>)
+ => (value :: <Value>)
+    if (size(args) ~= 1)
+        error("DRMG: %= expects exactly one argument", who);
+    end if;
+    first(args)
+end function;
+
+define function expect-two-numbers (who :: <symbol>, args :: <list>)
+ => (left-number :: <real>, right-number :: <real>)
+    let (left, right) = expect-two-values(who, args);
+    if (instance?(left, <NumV>) & instance?(right, <NumV>))
+        values(left.n, right.n)
+    else
+        error("DRMG: %= expects two numbers", who)
+    end if
+end function;
+
+define function divide-numbers (left :: <real>, right :: <real>)
+ => (result :: <real>)
+    if (right = 0)
+        error("DRMG: division by zero");
+    end if;
+    if (instance?(left, <integer>) & instance?(right, <integer>))
+        let (quotient, remainder) = truncate/(left, right);
+        if (remainder = 0)
+            quotient
+        else
+            as(<double-float>, left) / as(<double-float>, right)
+        end if
+    else
+        left / right
+    end if
+end function;
+
 // apply-prim
 define function apply-prim (s :: <symbol>, args :: <list>) => (v :: <Value>)
     select (s)
-    // ... num primitives...
+        #"+" =>
+            let (left, right) = expect-two-numbers(s, args);
+            make(<NumV>, n: left + right);
+        #"-" =>
+            let (left, right) = expect-two-numbers(s, args);
+            make(<NumV>, n: left - right);
+        #"*" =>
+            let (left, right) = expect-two-numbers(s, args);
+            make(<NumV>, n: left * right);
+        #"/" =>
+            let (left, right) = expect-two-numbers(s, args);
+            make(<NumV>, n: divide-numbers(left, right));
+        #"<=" =>
+            let (left, right) = expect-two-numbers(s, args);
+            make(<BoolV>, b: left <= right);
+        #"equal?" =>
+            let (left, right) = expect-two-values(s, args);
+            let same? =
+                if (instance?(left, <NumV>) & instance?(right, <NumV>))
+                    left.n = right.n
+                elseif (instance?(left, <BoolV>) & instance?(right, <BoolV>))
+                    left.b = right.b
+                elseif (instance?(left, <StrV>) & instance?(right, <StrV>))
+                    left.s = right.s
+                else
+                    #f
+                end if;
+            make(<BoolV>, b: same?);
+        #"error" =>
+            error("DRMG: user-error: %s", serialize(expect-one-value(s, args)));
         #"strlen" =>
             if (size(args) ~= 1)
                 error("strlen expects exactly one argument, got %=", args);
@@ -166,8 +238,8 @@ define function apply-prim (s :: <symbol>, args :: <list>) => (v :: <Value>)
             end if;
             make(<StrV>,
                 s: copy-sequence(string-value.s, start: start.n, end: stop.n));
-            otherwise => 
-            error("unknown primitive %=", s);
+        otherwise =>
+            error("DRMG: unknown primitive: %=", s);
     end select
 end function;
 
@@ -276,5 +348,71 @@ define test top-interp-tests()
                                       args: list(make(<IdC>, s: #"a"), make(<NumC>, n: 1)))))));
 
 end test top-interp-tests;
+
+define test test-primitive-argument-helpers ()
+    let one = make(<NumV>, n: 1);
+    let two = make(<NumV>, n: 2);
+    let (left, right) = expect-two-values(#"+", list(one, two));
+    assert-equal(1, left.n);
+    assert-equal(2, right.n);
+    assert-signals(<error>, expect-two-values(#"<=", list(one)));
+
+    let word = make(<StrV>, s: "a");
+    assert-equal("a", expect-one-value(#"strlen", list(word)).s);
+    assert-signals(<error>, expect-one-value(#"strlen", list(word, word)));
+end test;
+
+define test test-numeric-primitives ()
+    let two = make(<NumV>, n: 2);
+    let nine = make(<NumV>, n: 9);
+    let args = list(nine, two);
+    assert-equal(11, apply-prim(#"+", args).n);
+    assert-equal(7, apply-prim(#"-", args).n);
+    assert-equal(18, apply-prim(#"*", args).n);
+    assert-equal(4.5d0, apply-prim(#"/", args).n);
+    assert-instance?(<integer>, apply-prim(#"/", list(two, two)).n);
+    assert-equal(1, apply-prim(#"/", list(two, two)).n);
+    assert-equal(#t, apply-prim(#"<=", list(two, two)).b);
+    assert-equal(#f, apply-prim(#"<=", args).b);
+end test;
+
+define test test-numeric-primitive-errors ()
+    let one = make(<NumV>, n: 1);
+    let zero = make(<NumV>, n: 0);
+    let word = make(<StrV>, s: "bad");
+    let mixed = list(one, word);
+    assert-signals(<error>, apply-prim(#"+", list(one)));
+    assert-signals(<error>, apply-prim(#"+", mixed));
+    assert-signals(<error>, apply-prim(#"-", mixed));
+    assert-signals(<error>, apply-prim(#"*", mixed));
+    assert-signals(<error>, apply-prim(#"<=", mixed));
+    assert-signals(<error>, apply-prim(#"/", list(word, one)));
+    assert-signals(<error>, apply-prim(#"/", list(one, zero)));
+end test;
+
+define test test-primitive-equality ()
+    let one = make(<NumV>, n: 1);
+    let two = make(<NumV>, n: 2);
+    let word = make(<StrV>, s: "1");
+    let truth = make(<BoolV>, b: #t);
+    let prim = make(<PrimV>, name: #"+");
+    let closure = make(<CloV>, params: #(),
+                       body: make(<NumC>, n: 1), env: top-env);
+
+    assert-equal(#t, apply-prim(#"equal?", list(one, make(<NumV>, n: 1))).b);
+    assert-equal(#f, apply-prim(#"equal?", list(one, two)).b);
+    assert-equal(#t, apply-prim(#"equal?", list(word, make(<StrV>, s: "1"))).b);
+    assert-equal(#t, apply-prim(#"equal?", list(truth, make(<BoolV>, b: #t))).b);
+    assert-equal(#f, apply-prim(#"equal?", list(one, word)).b);
+    assert-equal(#f, apply-prim(#"equal?", list(prim, prim)).b);
+    assert-equal(#f, apply-prim(#"equal?", list(closure, closure)).b);
+end test;
+
+define test test-general-primitive-errors ()
+    assert-signals(<error>,
+                   apply-prim(#"error", list(make(<StrV>, s: "stop"))));
+    assert-signals(<error>, apply-prim(#"error", #()));
+    assert-signals(<error>, apply-prim(#"not-a-primitive", #()));
+end test;
 
 run-test-application()
